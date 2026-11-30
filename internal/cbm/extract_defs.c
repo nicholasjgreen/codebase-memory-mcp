@@ -3754,11 +3754,19 @@ static const char *join_route_paths(CBMArena *a, const char *prefix, const char 
  * "~/". The [controller]/[action]/[area] tokens are replaced and constraints,
  * defaults and optional markers reduce to the bare parameter ("{id:int}" ->
  * "{id}"), so the result leads with '/' and canonicalizes like any other
- * decorator route. */
+ * decorator route.
+ *
+ * Classic ASP.NET Web API 2 (System.Web.Http) and MVC 5 attribute routing put
+ * the controller prefix in [RoutePrefix("api/x")] instead; it composes ahead of
+ * any class [Route] and the action template the same way. RoutePrefix alone
+ * does not attribute-route an action: one with only a verb attribute (no
+ * [Route] on it or on its class) is left to convention routing, so it gets no
+ * Route node rather than the bare prefix. */
 typedef struct {
-    const char *method;      /* HTTP verb of the first verb attribute */
-    const char *verb_tmpl;   /* its template (AcceptVerbs: Route = "...") */
-    const char *route_tmpl;  /* template of the first [Route] */
+    const char *method;       /* HTTP verb of the first verb attribute */
+    const char *verb_tmpl;    /* its template (AcceptVerbs: Route = "...") */
+    const char *route_tmpl;   /* template of the first [Route] */
+    const char *route_prefix; /* [RoutePrefix("x")] (Web API 2 / MVC 5) */
     const char *action_name; /* [ActionName("x")] */
     const char *area;        /* [Area("x")] */
     bool has_route;          /* a [Route] attribute was seen */
@@ -3885,6 +3893,10 @@ static void aspnet_note_attr(CBMArena *a, TSNode attr, const char *source, aspne
         if (!out->has_route) {
             out->has_route = true;
             out->route_tmpl = aspnet_attr_arg(a, attr, source, NULL);
+        }
+    } else if (strcmp(name, "RoutePrefix") == 0) {
+        if (!out->route_prefix) {
+            out->route_prefix = aspnet_attr_arg(a, attr, source, NULL);
         }
     } else if (strcmp(name, "ActionName") == 0) {
         out->action_name = aspnet_attr_arg(a, attr, source, NULL);
@@ -4055,10 +4067,21 @@ static void aspnet_action_route(CBMArena *a, TSNode method_node, TSNode class_no
         act.action_name ? act.action_name : aspnet_trim_suffix(a, method_name, "Async"),
         act.area ? act.area : cls.area,
     };
+    if (cls.route_prefix && !act.has_route && !act.verb_tmpl && !cls.route_tmpl) {
+        return; /* Web API 2: RoutePrefix without any [Route] -> convention-routed */
+    }
     const char *tmpl = act.verb_tmpl ? act.verb_tmpl : act.route_tmpl;
     const char *path = tmpl ? aspnet_route_template(a, tmpl, values) : NULL;
-    if ((!tmpl || !aspnet_template_is_absolute(tmpl)) && cls.route_tmpl) {
-        path = join_route_paths(a, aspnet_route_template(a, cls.route_tmpl, values), path);
+    if (!tmpl || !aspnet_template_is_absolute(tmpl)) {
+        /* Under a RoutePrefix (Web API 2) the class [Route] is only the default
+         * for actions without a template of their own; in ASP.NET Core it is a
+         * prefix for every action. */
+        if (cls.route_tmpl && (!cls.route_prefix || !tmpl)) {
+            path = join_route_paths(a, aspnet_route_template(a, cls.route_tmpl, values), path);
+        }
+        if (cls.route_prefix) {
+            path = join_route_paths(a, aspnet_route_template(a, cls.route_prefix, values), path);
+        }
     }
     *out_path = path ? path : "/";
     *out_method = act.method ? act.method : "ANY";

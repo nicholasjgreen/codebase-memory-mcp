@@ -971,6 +971,67 @@ TEST(handles_aspnet_override_constraints_issue1692) {
     PASS();
 }
 
+/* Classic ASP.NET Web API 2 / MVC 5 (System.Web.Http): the controller prefix is
+ * [RoutePrefix("api/x")], not a class [Route]. It was ignored, so every action
+ * route lost its prefix ("/items" instead of "/api/catalog/items") and
+ * cross-repo-intelligence could never match a client's full URL. Pins:
+ * prefix + relative template, [Route("")] as the bare prefix, "~/" override,
+ * constraint stripping, a namespace-qualified / "Attribute"-suffixed spelling,
+ * and that a verb-only action (no [Route]) stays convention-routed (no node). */
+TEST(handles_aspnet_webapi2_route_prefix) {
+    static const char *routes[] = {"/api/catalog",
+                                   "/api/catalog/items",
+                                   "/api/catalog/items/{id}/tags",
+                                   "/api/v1/status",
+                                   "/api/shop/orders/{id}/archive",
+                                   NULL};
+    static const EtFile f[] = {
+        {"Controllers/CatalogController.cs",
+         "using System.Web.Http;\n\n"
+         "[RoutePrefix(\"api/catalog\")]\n"
+         "public class CatalogController : ApiController\n{\n"
+         "    [HttpGet]\n"
+         "    [Route(\"\")]\n"
+         "    public IHttpActionResult Index() { return Ok(); }\n\n"
+         "    [HttpGet, Route(\"items\")]\n"
+         "    public IHttpActionResult ListItems() { return Ok(); }\n\n"
+         "    [HttpPost]\n"
+         "    [Route(\"items/{id:int}/tags\")]\n"
+         "    public IHttpActionResult AddTag(int id) { return Ok(); }\n\n"
+         "    [HttpGet]\n"
+         "    [Route(\"~/api/v1/status\")]\n"
+         "    public IHttpActionResult Status() { return Ok(); }\n\n"
+         "    [HttpGet]\n"
+         "    public IHttpActionResult ConventionOnly() { return Ok(); }\n}\n"},
+        {"Controllers/OrdersController.cs",
+         "[System.Web.Http.RoutePrefixAttribute(\"api/shop/orders\")]\n"
+         "public class OrdersController : System.Web.Http.ApiController\n{\n"
+         "    [System.Web.Http.HttpPost]\n"
+         "    [System.Web.Http.Route(\"{id:int}/archive\")]\n"
+         "    public IHttpActionResult Archive(int id) { return Ok(); }\n}\n"}};
+    ASSERT_TRUE(et_routes_exact(f, 2, routes));
+    PASS();
+}
+
+/* Web API 2: a class [Route] under a [RoutePrefix] is the default route for
+ * actions without their own (prefix + class route); an action's own [Route]
+ * replaces it rather than nesting under it (unlike an ASP.NET Core class
+ * [Route], which prefixes every action). */
+TEST(handles_aspnet_webapi2_route_prefix_class_route) {
+    static const char *routes[] = {"/api/widgets/{id}", "/api/widgets/parts", NULL};
+    static const EtFile f[] = {
+        {"WidgetsController.cs", "using System.Web.Http;\n\n"
+                                 "[RoutePrefix(\"api/widgets\")]\n"
+                                 "[Route(\"{id:int}\")]\n"
+                                 "public class WidgetsController : ApiController\n{\n"
+                                 "    [HttpGet]\n"
+                                 "    public IHttpActionResult Get(int id) { return Ok(); }\n\n"
+                                 "    [HttpGet, Route(\"parts\")]\n"
+                                 "    public IHttpActionResult Parts(int id) { return Ok(); }\n}\n"}};
+    ASSERT_TRUE(et_routes_exact(f, 1, routes));
+    PASS();
+}
+
 /* Control (#1692): a C# class with ordinary attributes — including string
  * arguments that look like paths — must not produce Route nodes. */
 TEST(handles_aspnet_non_controller_control_issue1692) {
@@ -3079,6 +3140,8 @@ SUITE(edge_types_probe) {
     RUN_TEST(handles_aspnet_attribute_routes_issue1041);
     RUN_TEST(handles_aspnet_route_tokens_issue1692);
     RUN_TEST(handles_aspnet_override_constraints_issue1692);
+    RUN_TEST(handles_aspnet_webapi2_route_prefix);
+    RUN_TEST(handles_aspnet_webapi2_route_prefix_class_route);
     RUN_TEST(handles_aspnet_non_controller_control_issue1692);
     RUN_TEST(handles_aspnet_overload_verbs_both_venues_issue1692);
     RUN_TEST(handles_laravel_php);
